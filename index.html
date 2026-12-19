@@ -397,7 +397,7 @@
 
   <script>
     // ==========================================
-    // STATE & LOCALSTORAGE (ZERO PRE-FILLED PRODUCTS)
+    // STATE & LOCALSTORAGE
     // ==========================================
     function loadLS(key, fallback) {
       try {
@@ -450,8 +450,13 @@
       });
     }
 
+    // FIX: Gunakan tanggal lokal (WIB/device), bukan UTC dari toISOString()
     function getTodayShortDate() {
-      return new Date().toISOString().slice(0, 10);
+      const d = new Date();
+      const y = d.getFullYear();
+      const m = String(d.getMonth() + 1).padStart(2, '0');
+      const day = String(d.getDate()).padStart(2, '0');
+      return `${y}-${m}-${day}`;
     }
 
     let toastTimeout = null;
@@ -761,6 +766,7 @@
       openModal('closingModal');
     }
 
+    // FIX: Lacak targetIdx agar status synced selalu menandai entri yang benar
     async function sendToGoogleSheets() {
       const payload = computeDailyReport();
       if (payload.totalTransaksi === 0) {
@@ -768,10 +774,15 @@
         return;
       }
 
-      // Simpan ke riwayat lokal agar tidak pernah hilang
-      const existingIdx = shiftHistory.findIndex(h => h.tanggal === payload.tanggal && h.waktuTutup === payload.waktuTutup);
-      if (existingIdx === -1) {
+      let targetIdx = shiftHistory.findIndex(
+        h => h.tanggal === payload.tanggal && h.waktuTutup === payload.waktuTutup
+      );
+      if (targetIdx === -1) {
         shiftHistory.unshift({ ...payload, synced: false });
+        targetIdx = 0;
+        saveLS();
+      } else {
+        shiftHistory[targetIdx] = { ...payload, synced: shiftHistory[targetIdx].synced };
         saveLS();
       }
 
@@ -792,8 +803,9 @@
           headers: { 'Content-Type': 'text/plain;charset=utf-8' },
           body: JSON.stringify(payload)
         });
-        if (shiftHistory.length > 0) shiftHistory[0].synced = true;
+        if (shiftHistory[targetIdx]) shiftHistory[targetIdx].synced = true;
         saveLS();
+        renderAdminHistory();
         showToast('✅ Laporan terkirim ke Google Sheets!');
       } catch (err) {
         showToast('⚠️ Gagal kirim (cek sinyal). Data aman tersimpan di HP.');
@@ -803,6 +815,7 @@
       }
     }
 
+    // FIX: Gunakan navigator.clipboard dengan fallback execCommand
     function copyWaSummary() {
       const rep = computeDailyReport();
       let text = `*LAPORAN KASIR LAPAK IBUK*\n`;
@@ -824,13 +837,26 @@
         });
       }
 
-      const ta = document.createElement('textarea');
-      ta.value = text;
-      document.body.appendChild(ta);
-      ta.select();
-      document.execCommand('copy');
-      document.body.removeChild(ta);
-      showToast('📋 Rekap WA berhasil disalin!');
+      const fallbackCopy = () => {
+        const ta = document.createElement('textarea');
+        ta.value = text;
+        ta.style.position = 'fixed';
+        ta.style.opacity = '0';
+        document.body.appendChild(ta);
+        ta.focus();
+        ta.select();
+        document.execCommand('copy');
+        document.body.removeChild(ta);
+        showToast('📋 Rekap WA berhasil disalin!');
+      };
+
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(text)
+          .then(() => showToast('📋 Rekap WA berhasil disalin!'))
+          .catch(fallbackCopy);
+      } else {
+        fallbackCopy();
+      }
     }
 
     function confirmResetNewDay() {
@@ -901,6 +927,7 @@
       el.className = margin < 0 ? 'text-sm font-black text-rose-600' : 'text-sm font-black text-emerald-700';
     }
 
+    // FIX: Sinkronkan item di cart kalau produk sedang di keranjang saat diedit
     function saveProduct(e) {
       e.preventDefault();
       const idVal = document.getElementById('admProdId').value;
@@ -910,8 +937,18 @@
       const hargaModal = Number(document.getElementById('admProdCost').value) || 0;
 
       if (idVal) {
-        const idx = products.findIndex(p => p.id === Number(idVal));
-        if (idx !== -1) products[idx] = { id: Number(idVal), nama, penitip, hargaJual, hargaModal };
+        const numericId = Number(idVal);
+        const idx = products.findIndex(p => p.id === numericId);
+        if (idx !== -1) {
+          products[idx] = { id: numericId, nama, penitip, hargaJual, hargaModal };
+        }
+        const cartItem = cart.find(c => c.id === numericId);
+        if (cartItem) {
+          cartItem.nama = nama;
+          cartItem.penitip = penitip;
+          cartItem.hargaJual = hargaJual;
+          cartItem.hargaModal = hargaModal;
+        }
         showToast('Jajanan berhasil diperbarui!');
       } else {
         products.push({ id: Date.now(), nama, penitip, hargaJual, hargaModal });
@@ -924,11 +961,12 @@
       renderMainScreen();
     }
 
+    // FIX: Hapus fallback p.name yang tidak dipakai
     function editAdminProduct(id) {
       const p = products.find(x => x.id === id);
       if (!p) return;
       document.getElementById('admProdId').value = p.id;
-      document.getElementById('admProdName').value = p.name || p.nama;
+      document.getElementById('admProdName').value = p.nama;
       document.getElementById('admProdSupplier').value = p.penitip;
       document.getElementById('admProdPrice').value = p.hargaJual;
       document.getElementById('admProdCost').value = p.hargaModal;
@@ -1049,7 +1087,7 @@
       });
     }
 
-    // Backup & Restore JSON
+    // FIX: Revoke object URL setelah unduh & reset input file saat impor
     function exportBackupJson() {
       const data = { products, todayTransactions, modalAwal, webhookUrl, adminPin, shiftHistory };
       const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
@@ -1057,7 +1095,10 @@
       const a = document.createElement('a');
       a.href = url;
       a.download = `backup-kasir-ibuk-${getTodayShortDate()}.json`;
+      document.body.appendChild(a);
       a.click();
+      document.body.removeChild(a);
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
       showToast('Backup JSON diunduh!');
     }
 
@@ -1081,6 +1122,8 @@
           showToast('Data berhasil dipulihkan!');
         } catch (err) {
           showToast('File backup tidak valid.');
+        } finally {
+          e.target.value = '';
         }
       };
       reader.readAsText(file);
@@ -1091,3 +1134,4 @@
   </script>
 </body>
 </html>
+```[cite: 2]
